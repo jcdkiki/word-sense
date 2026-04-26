@@ -17,64 +17,72 @@ def prepare_line(line):
     res = ''.join([c for c in res if c in LETTERS])
     return res.replace('ё', 'е')
 
-def split(l):
-    s = ' '.join(l)
-    s = s.lower()
-    s = prepare_line(s)
-    result = [morph.parse(w)[0].normal_form for w in s.split()]
-    return [x for x in result if len(x) > 2]
+def get_lemmas(text):
+    tmp = prepare_line(text)
+    return [morph.parse(w)[0].normal_form for w in tmp.split() if len(w) > 2]
+
+def get_context(synset):
+    context = []
+    context.extend(get_lemmas(synset.title))
+    context.extend(get_lemmas(synset.definition))
+    return context
 
 for line in sys.stdin:
     print(line.strip())
-    line = prepare_line(line)
-
     if not line.strip():
         continue
 
-    words = line.split()
+    line = prepare_line(line)
+    words = [morph.parse(w)[0].normal_form for w in line.split() if len(w) > 2]
+
     word_idx = int(input())
-    words = [ morph.parse(w)[0].normal_form for w in words ]
-    
+
+    target_word = words[word_idx]
+
     best_sense = None
-    best_score = -1
+    max_score = -1
 
-    senses = wn.get_senses(words[word_idx])
+    senses = wn.get_senses(target_word)
+    
+    if not senses:
+        print(f"word sense not found")
+        continue
+
     for sense in senses:
-        total = []
-        total += split([x.title.lower() for x in sense.synset.hyponyms])
-        total += split([x.title.lower() for x in sense.synset.hypernyms])
-        total += split([x.title.lower() for x in sense.synset.pos_synonyms])
-        total += split([x.title.lower() for x in sense.synset.related])
-        total += split([x.title.lower() for x in sense.synset.meronyms])
-        total += split([x.name for x in sense.phrases])
+        context = []
+
+        context.extend(get_context(sense.synset))
         
-        hypernyms_2 = []
-        for hyp in sense.synset.hypernyms:
-            hypernyms_2 += hyp.hypernyms
-        total += split([x.title.lower() for x in hypernyms_2])
-        print(hypernyms_2)
+        for phrase in sense.phrases:
+            context.extend(get_lemmas(phrase.name))
 
-        definition = prepare_line(sense.synset.definition)
-        total += [morph.parse(w)[0].normal_form for w in definition.split() if len(w) > 2]
-        total = set(total) - stop_words
+        for hyper in sense.synset.hypernyms:
+            context.extend(get_context(hyper))
+            for hyper2 in hyper.hypernyms:
+                context.extend(get_context(hyper2))
 
+        for hypo in sense.synset.hyponyms:
+            context.extend(get_lemmas(hypo.title))
+
+        for rel in sense.synset.related:
+            context.extend(get_lemmas(rel.title))
+
+        context_set = set(context) - stop_words
+        
         print(sense.synset.title)
-        print("контекст:", total)
-        
-        matched = []
-        for i, word in enumerate(words):
+        print("context:", *context_set)
+
+        score = 0
+        for i, lemma in enumerate(words):
             if i == word_idx:
                 continue
-
-            if word in total:
-                matched.append(word)
-        #print("matched:", matched)
-
-        if len(matched) > best_score:
-            best_score = len(matched)
+            if lemma in context_set:
+                score += 1
+        
+        if score > max_score:
+            max_score = score
             best_sense = sense
-    
-    if best_sense is None:
-        print("BEST SENSE: NONE")
-    else:
-        print(f"BEST SENSE (SCORE {best_score}): {best_sense.synset.title}")
+
+    if best_sense:
+        print(f"MAX SCORE: {max_score}")
+        print(f"SENSE: {best_sense.synset.title}")
