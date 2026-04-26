@@ -1,8 +1,11 @@
 from ruwordnet import RuWordNet
 from pymorphy3 import MorphAnalyzer
 import sys
+from navec import Navec
+import numpy as np
 
 wn = RuWordNet()
+navec = Navec.load('navec_news_v1_1B_250K_300d_100q.tar')
 morph = MorphAnalyzer(lang="ru")
 
 stop_words = None
@@ -27,16 +30,26 @@ def get_context(synset):
     context.extend(get_lemmas(synset.definition))
     return context
 
+def process_synset(synset, context, i = 0):
+    if i == 3:
+        return
+
+    for hyper in synset.hypernyms:
+        context.extend(get_context(hyper))
+        process_synset(hyper, context, i + 1)
+
+def cosine_sim(a, b):
+    return np.dot(a, b)/(np.linalg.norm(a)*np.linalg.norm(b))
+
 for line in sys.stdin:
     print(line.strip())
     if not line.strip():
         continue
 
     line = prepare_line(line)
-    words = [morph.parse(w)[0].normal_form for w in line.split() if len(w) > 2]
-
+    line = line.split()
+    words = [morph.parse(w)[0].normal_form for w in line]
     word_idx = int(input())
-
     target_word = words[word_idx]
 
     best_sense = None
@@ -56,33 +69,50 @@ for line in sys.stdin:
         for phrase in sense.phrases:
             context.extend(get_lemmas(phrase.name))
 
-        for hyper in sense.synset.hypernyms:
-            context.extend(get_context(hyper))
-            for hyper2 in hyper.hypernyms:
-                context.extend(get_context(hyper2))
-
+        process_synset(sense.synset, context)
+        
         for hypo in sense.synset.hyponyms:
-            context.extend(get_lemmas(hypo.title))
+            context.extend(get_context(hypo))
 
         for rel in sense.synset.related:
-            context.extend(get_lemmas(rel.title))
+            context.extend(get_context(rel))
 
         context_set = set(context) - stop_words
-        
-        print(sense.synset.title)
-        print("context:", *context_set)
+
+        print(f"  {sense.synset.title}:", *context_set)
+
+        context_embeddings = []
+        for w in context_set:
+            try:
+                context_embeddings.append(navec[w])
+            except Exception as e:
+                pass
 
         score = 0
+        cnt = 0
         for i, lemma in enumerate(words):
             if i == word_idx:
                 continue
-            if lemma in context_set:
-                score += 1
-        
+
+            try:
+                emb = navec[lemma]
+                for ctx in context_embeddings:
+                    score += cosine_sim(emb, ctx)
+                    cnt += 1
+            except:
+                pass
+
+        score /= cnt
+        print(f"  score: {score}")
         if score > max_score:
             max_score = score
             best_sense = sense
 
     if best_sense:
-        print(f"MAX SCORE: {max_score}")
-        print(f"SENSE: {best_sense.synset.title}")
+        print()
+        print(f"score: {max_score}")
+        print(f"sense: {best_sense.synset.title}")
+        print(f"definition: {best_sense.synset.definition}")
+        print(f"synonyms:", ', '.join([x.title.lower() for x in best_sense.synset.pos_synonyms]))
+        print(f"hypernyms:", ', '.join([x.title.lower() for x in best_sense.synset.hypernyms]))
+        print(f"hyponyms:", ', '.join([x.title.lower() for x in best_sense.synset.hyponyms]))
